@@ -1,5 +1,11 @@
 import pandas as pd
-from conexion_sheets import obtener_datos
+
+try:
+    from conexion_sheets import obtener_datos
+except ImportError as e:
+    print(f"[Error Crítico]: No se pudo importar 'conexion_sheets': {e}")
+    def obtener_datos():
+        raise RuntimeError("Módulo 'conexion_sheets' no disponible.")
 
 
 def validar_dataframe(df):
@@ -17,212 +23,275 @@ def limpiar_valor_celda(valor):
     if pd.isna(valor):
         return ""
     texto = str(valor).strip()
-    if texto.startswith("#") and texto.endswith("!"):  # Ej. #REF!, #VALUE!, #N/A
-        raise ValueError(f"La celda contiene un error de fórmula de Google Sheets: '{texto}'")
+    if texto.startswith("#") and (texto.endswith("!") or texto.endswith("?") or texto == "#N/A"):
+        raise ValueError(f"Error de fórmula en Google Sheets: '{texto}'")
     return texto
 
 
-def contar_registros(df):
-    """Cuenta el total de solicitudes válidas recibidas en el laboratorio."""
-    try:
-        validar_dataframe(df)
-        return len(df)
-    except (TypeError, ValueError) as e:
-        print(f"[Aviso contar_registros]: {e}")
-        return 0
-
-
-def contar_estado(df, columna, valor_buscado):
-    """Cuenta coincidencias exactas en una columna controlando claves ausentes y tipos."""
-    try:
-        validar_dataframe(df)
-        if columna not in df.columns:
-            raise KeyError(f"La columna '{columna}' no existe en la hoja.")
-        if not isinstance(valor_buscado, str):
-            raise TypeError("El valor buscado debe ser una cadena de texto.")
-
-        total = 0
-        objetivo = valor_buscado.strip().lower()
-        for numero, valor in enumerate(df[columna], start=2):
-            try:
-                texto = limpiar_valor_celda(valor).lower()
-                if texto == objetivo:
-                    total += 1
-            except (ValueError, TypeError) as e:
-                print(f"[Fila {numero} - {columna}]: {e}")
-        return total
-
-    except KeyError as e:
-        print(f"[Error contar_estado]: {e}")
-        return 0
-    except (TypeError, ValueError) as e:
-        print(f"[Aviso contar_estado]: {e}")
-        return 0
-
-
-def contar_ensayos_totales(df, errores_log=None):
-    """
-    Regla de negocio LQA: Calcula el total de ensayos analíticos individuales
-    (una solicitud puede incluir múltiples matrices separadas por coma).
-    """
-    total_ensayos = 0
-    try:
-        validar_dataframe(df)
-        columna = "Tipo de Muestra"
-        if columna not in df.columns:
-            raise KeyError(f"Falta la columna obligatoria '{columna}'.")
-
-        for numero, valor in enumerate(df[columna], start=2):
-            try:
-                texto = limpiar_valor_celda(valor)
-                if texto == "":
-                    raise ValueError("Solicitud sin matriz de análisis especificada.")
-                if texto.replace(".", "").isdigit():
-                    raise ValueError(f"Se esperaba nombre de matriz, se recibió número: '{texto}'")
-
-                matrices = [m.strip() for m in texto.split(",") if m.strip()]
-                if not matrices:
-                    raise ValueError("Lista de matrices vacía tras limpiar separadores.")
-
-                total_ensayos += len(matrices)
-
-            except (ValueError, TypeError) as e:
-                msg = f"Fila {numero} ({columna}): {e}"
-                print(f"[Regla LQA - Ensayos] {msg}")
-                if errores_log is not None:
-                    errores_log.append(msg)
-
-        return total_ensayos
-
-    except KeyError as e:
-        print(f"[Error contar_ensayos_totales]: {e}")
-        return 0
-    except (TypeError, ValueError) as e:
-        print(f"[Aviso contar_ensayos_totales]: {e}")
-        return 0
-
-
-def agrupar_por_columna(df, columna, etiqueta_vacio="No especificado", errores_log=None):
-    """Agrupa y cuenta valores válidos de una columna controlando errores de Sheets."""
-    conteo = {}
-    try:
-        validar_dataframe(df)
-        if columna not in df.columns:
-            raise KeyError(f"Falta la columna obligatoria '{columna}'.")
-
-        for numero, valor in enumerate(df[columna], start=2):
-            try:
-                texto = limpiar_valor_celda(valor)
-                if texto == "":
-                    texto = etiqueta_vacio
-                conteo[texto] = conteo.get(texto, 0) + 1
-            except (ValueError, TypeError) as e:
-                msg = f"Fila {numero} ({columna}): {e}"
-                print(f"[Validación Columna] {msg}")
-                if errores_log is not None:
-                    errores_log.append(msg)
-                conteo["Dato Inválido"] = conteo.get("Dato Inválido", 0) + 1
-
-        return conteo
-
-    except KeyError as e:
-        print(f"[Error agrupar_por_columna]: {e}")
-        return {}
-    except (TypeError, ValueError) as e:
-        print(f"[Aviso agrupar_por_columna]: {e}")
-        return {}
-
-
-def agrupar_por_dominio_correo(df, errores_log=None):
-    """Valida el formato de correo electrónico de clientes y agrupa por dominio."""
-    try:
-        validar_dataframe(df)
-        columna = "Correo Electrónico"
-        if columna not in df.columns:
-            raise KeyError(f"Falta la columna '{columna}'.")
-
-        dominios_validos = []
-        for numero, valor in enumerate(df[columna], start=2):
-            try:
-                correo = limpiar_valor_celda(valor).lower()
-                if correo == "":
-                    dominios_validos.append("Sin Correo")
-                    continue
-
-                # Regla de negocio: formato básico de correo electrónico
-                if "@" not in correo or "." not in correo.split("@")[-1]:
-                    raise ValueError(f"Formato de correo inválido: '{correo}'")
-
-                dominio = correo.split("@")[-1]
-                dominios_validos.append(dominio)
-
-            except (ValueError, TypeError) as e:
-                msg = f"Fila {numero} (Correo): {e}"
-                print(f"[Validación Correo] {msg}")
-                if errores_log is not None:
-                    errores_log.append(msg)
-                dominios_validos.append("Correo Inválido")
-
-        return pd.Series(dominios_validos).value_counts().head(5).to_dict()
-
-    except KeyError as e:
-        print(f"[Error agrupar_por_dominio_correo]: {e}")
-        return {}
-    except (TypeError, ValueError) as e:
-        print(f"[Aviso agrupar_por_dominio_correo]: {e}")
-        return {}
-
-
-def conteo_documentos(df, errores_log=None):
-    """Valida DNI (8 dígitos) y RUC peruano (11 dígitos iniciando en 10, 15, 17 o 20)."""
-    resultado = {"Con DNI": 0, "Con RUC": 0, "Documentos Inválidos": 0}
-    try:
-        validar_dataframe(df)
-
-        col_dni = next((col for col in df.columns if "dni" in col.lower()), None)
-        col_ruc = next((col for col in df.columns if "ruc" in col.lower()), None)
-
-        if not col_dni and not col_ruc:
-            raise KeyError(f"No se encontraron columnas de DNI ni RUC. Disponibles: {list(df.columns)}")
-
-        for col, longitud, clave in [(col_dni, 8, "Con DNI"), (col_ruc, 11, "Con RUC")]:
-            if not col:
-                continue
-
-            for numero, valor in enumerate(df[col], start=2):
-                try:
-                    doc_limpio = limpiar_valor_celda(valor)
-                    if doc_limpio == "":
-                        continue
-
-                    if doc_limpio.endswith(".0"):
-                        doc_limpio = doc_limpio[:-2]
-                    doc_limpio = doc_limpio.rstrip(".")
-
-                    if not doc_limpio.isdigit():
-                        raise ValueError(f"Contiene letras o símbolos no permitidos: '{doc_limpio}'")
-                    if len(doc_limpio) != longitud:
-                        raise ValueError(
-                            f"Debe tener {longitud} dígitos, tiene {len(doc_limpio)}: '{doc_limpio}'"
-                        )
-                    if longitud == 11 and not doc_limpio.startswith(("10", "15", "17", "20")):
-                        raise ValueError(f"Prefijo de RUC peruano inválido: '{doc_limpio}'")
-
-                    resultado[clave] += 1
-
-                except (ValueError, TypeError) as e:
-                    msg = f"Fila {numero} ({col}): {e}"
-                    print(f"[Validación Documento] {msg}")
-                    if errores_log is not None:
-                        errores_log.append(msg)
-                    resultado["Documentos Inválidos"] += 1
-
-    except KeyError as e:
-        print(f"[Error conteo_documentos]: {e}")
-    except (TypeError, ValueError) as e:
-        print(f"[Aviso conteo_documentos]: {e}")
-
+def desduplicar_encabezados(encabezados):
+    """Renombra columnas repetidas (ej. 'Seleccione el Distrito de donde proviene') para evitar colisiones."""
+    vistos = {}
+    resultado = []
+    for col in encabezados:
+        nombre = str(col).strip()
+        if nombre == "":
+            resultado.append("")
+            continue
+        if nombre in vistos:
+            vistos[nombre] += 1
+            resultado.append(f"{nombre}_{vistos[nombre]}")
+        else:
+            vistos[nombre] = 1
+            resultado.append(nombre)
     return resultado
+
+
+def buscar_columna(df, palabras_clave, excluir=None, exacta=False):
+    """Busca una columna de forma flexible ignorando mayúsculas, tildes parciales y truncamientos."""
+    excluir = [e.lower() for e in (excluir or [])]
+    for col in df.columns:
+        col_norm = str(col).strip().lower()
+        if any(ex in col_norm for ex in excluir):
+            continue
+        for clave in palabras_clave:
+            clave_norm = clave.strip().lower()
+            if exacta and col_norm == clave_norm:
+                return col
+            if not exacta and clave_norm in col_norm:
+                return col
+    return None
+
+
+def obtener_serie_segura(df, nombre_columna):
+    """Garantiza devolver una Series aunque existan columnas duplicadas."""
+    dato = df[nombre_columna]
+    return dato.iloc[:, 0] if isinstance(dato, pd.DataFrame) else dato
+
+
+def normalizar_tipo_cliente(valor_raw):
+    """Controla valores corruptos en 'Tipo de Cliente' como 'presa' en la celda B8."""
+    texto = limpiar_valor_celda(valor_raw).lower()
+    if texto == "persona":
+        return "Persona", None
+    if texto == "empresa":
+        return "Empresa", None
+    if texto == "":
+        return "No especificado", "Tipo de Cliente vacío."
+    # Control específico para casos como 'presa'
+    if texto in ("presa", "emp", "empre"):
+        return "Empresa", f"Valor corrupto en Tipo de Cliente ('{valor_raw}'), inferido como 'Empresa'."
+    raise ValueError(f"Tipo de Cliente desconocido: '{valor_raw}'")
+
+
+def consolidar_distrito(fila, cols_distrito):
+    """Unifica las 5 columnas condicionales de Distrito en un único valor limpio."""
+    encontrados = []
+    for col in cols_distrito:
+        val = limpiar_valor_celda(fila[col])
+        if val != "":
+            encontrados.append(val)
+    if not encontrados:
+        return "No especificado", None
+    if len(encontrados) > 1:
+        return encontrados[0], f"Múltiples distritos llenados en la misma fila: {encontrados}"
+    return encontrados[0], None
+
+
+def validar_celular_peru(valor_raw):
+    """Valida celulares peruanos: 9 dígitos, inicia en 9 y detecta números falsos (ej. 900000000)."""
+    cel = limpiar_valor_celda(valor_raw)
+    if cel == "":
+        return None
+    if cel.endswith(".0"):
+        cel = cel[:-2]
+    cel = cel.replace(" ", "").replace("-", "")
+    if not cel.isdigit():
+        raise ValueError(f"Celular contiene caracteres no numéricos: '{cel}'")
+    if len(cel) != 9 or not cel.startswith("9"):
+        raise ValueError(f"Celular peruano inválido (debe tener 9 dígitos e iniciar en 9): '{cel}'")
+    if len(set(cel[1:])) == 1:  # Detecta '900000000', '911111111', etc.
+        raise ValueError(f"Número de celular ficticio o de prueba detectado: '{cel}'")
+    return cel
+
+
+def validar_documento(valor_raw, longitud, tipo):
+    """Valida DNI (8 dígitos) o RUC peruano (11 dígitos con prefijo válido)."""
+    doc = limpiar_valor_celda(valor_raw)
+    if doc == "":
+        return None
+    if doc.endswith(".0"):
+        doc = doc[:-2]
+    # Detecta anomalías como '20157036794.' antes de limpiar
+    tiene_punto_final = doc.endswith(".")
+    doc_limpio = doc.rstrip(".")
+
+    if not doc_limpio.isdigit():
+        raise ValueError(f"{tipo} contiene letras o símbolos: '{doc}'")
+    if len(doc_limpio) != longitud:
+        raise ValueError(f"{tipo} debe tener {longitud} dígitos (tiene {len(doc_limpio)}): '{doc}'")
+    if tipo == "RUC" and not doc_limpio.startswith(("10", "15", "17", "20")):
+        raise ValueError(f"Prefijo de RUC peruano inválido: '{doc}'")
+    if len(set(doc_limpio)) == 1 or doc_limpio == "12345678":
+        raise ValueError(f"{tipo} ficticio o de prueba detectado: '{doc}'")
+    if tiene_punto_final:
+        raise ValueError(f"{tipo} tenía un punto al final ('{doc}'), formato sucio.")
+    return doc_limpio
+
+
+def auditar_y_normalizar_filas(df, errores_log):
+    """
+    Revisa fila por fila las reglas de negocio del formulario (Persona vs Empresa),
+    unifica distritos, valida DNI/RUC, celulares, correos, muestras y estados.
+    """
+    col_tipo = buscar_columna(df, ["tipo de cliente"])
+    col_dni = buscar_columna(df, ["dni"])
+    col_ruc = buscar_columna(df, ["ruc"])
+    col_nombre_per = buscar_columna(df, ["nombres completos"])
+    col_ape_per = buscar_columna(df, ["apellidos completos"])
+    col_razon = buscar_columna(df, ["razón social", "razon social"])
+    col_empresa = buscar_columna(df, ["nombre de la empresa"])
+    col_contacto_emp = buscar_columna(df, ["nombre de la persona"])
+    col_ape_contacto = buscar_columna(df, ["apellido de la persona"])
+    col_cel_per = buscar_columna(df, ["número de celular"], excluir=["persona"])
+    col_cel_emp = buscar_columna(df, ["celular de la persona"])
+    col_correo_per = buscar_columna(df, ["correo electrónico"], excluir=["empresa"])
+    col_correo_emp = buscar_columna(df, ["correo electrónico de la empresa", "correo"])
+    col_provincia = buscar_columna(df, ["provincia"])
+    cols_distrito = [c for c in df.columns if "distrito" in str(c).lower()]
+    col_fundo = buscar_columna(df, ["fundo", "origen"])
+    col_muestra = buscar_columna(df, ["tipo de muestra"])
+    col_estado = buscar_columna(df, ["estado de la muestra"])
+
+    registros_limpios = []
+
+    for idx, fila in df.iterrows():
+        num_fila = idx + 2  # Fila real en Google Sheets
+
+        # 1. Tipo de Cliente
+        tipo_cliente = "No especificado"
+        if col_tipo:
+            try:
+                tipo_cliente, aviso = normalizar_tipo_cliente(fila[col_tipo])
+                if aviso:
+                    errores_log.append(f"Fila {num_fila} (Tipo de Cliente): {aviso}")
+            except Exception as e:
+                errores_log.append(f"Fila {num_fila} (Tipo de Cliente): {e}")
+                tipo_cliente = "Dato Inválido"
+
+        # 2. Validación cruzada Persona vs Empresa
+        doc_valido = None
+        tipo_doc = "Sin Documento"
+        correo_activo = ""
+        celular_activo = ""
+        nombre_cliente = ""
+
+        if tipo_cliente == "Persona":
+            nom = limpiar_valor_celda(fila[col_nombre_per]) if col_nombre_per else ""
+            ape = limpiar_valor_celda(fila[col_ape_per]) if col_ape_per else ""
+            nombre_cliente = f"{nom} {ape}".strip()
+            if not nom or not ape:
+                errores_log.append(f"Fila {num_fila} (Persona): Falta nombre o apellido completo.")
+
+            if col_dni:
+                try:
+                    doc_valido = validar_documento(fila[col_dni], 8, "DNI")
+                    tipo_doc = "Con DNI" if doc_valido else "Sin Documento"
+                    if not doc_valido:
+                        errores_log.append(f"Fila {num_fila} (Persona): No ingresó DNI.")
+                except ValueError as e:
+                    errores_log.append(f"Fila {num_fila} (DNI): {e}")
+                    tipo_doc = "Documento Inválido"
+
+            if col_cel_per:
+                try:
+                    celular_activo = validar_celular_peru(fila[col_cel_per]) or ""
+                except ValueError as e:
+                    errores_log.append(f"Fila {num_fila} (Celular Persona): {e}")
+
+            correo_activo = limpiar_valor_celda(fila[col_correo_per]).lower() if col_correo_per else ""
+
+        elif tipo_cliente == "Empresa":
+            razon = limpiar_valor_celda(fila[col_razon]) if col_razon else ""
+            emp = limpiar_valor_celda(fila[col_empresa]) if col_empresa else ""
+            contacto = limpiar_valor_celda(fila[col_contacto_emp]) if col_contacto_emp else ""
+            ape_cont = limpiar_valor_celda(fila[col_ape_contacto]) if col_ape_contacto else ""
+            nombre_cliente = emp or razon or f"{contacto} {ape_cont}".strip()
+
+            if not emp and not razon:
+                errores_log.append(f"Fila {num_fila} (Empresa): Falta Razón Social y Nombre de la Empresa.")
+
+            if col_ruc:
+                try:
+                    doc_valido = validar_documento(fila[col_ruc], 11, "RUC")
+                    tipo_doc = "Con RUC" if doc_valido else "Sin Documento"
+                    if not doc_valido:
+                        errores_log.append(f"Fila {num_fila} (Empresa): No ingresó RUC.")
+                except ValueError as e:
+                    errores_log.append(f"Fila {num_fila} (RUC): {e}")
+                    tipo_doc = "Documento Inválido"
+
+            if col_cel_emp:
+                try:
+                    celular_activo = validar_celular_peru(fila[col_cel_emp]) or ""
+                except ValueError as e:
+                    errores_log.append(f"Fila {num_fila} (Celular Empresa): {e}")
+
+            correo_activo = limpiar_valor_celda(fila[col_correo_emp]).lower() if col_correo_emp else ""
+
+        # 3. Validación de Correo
+        dominio_correo = "Sin Correo"
+        if correo_activo:
+            partes = correo_activo.split("@")
+            if len(partes) != 2 or not partes[0] or "." not in partes[1]:
+                errores_log.append(f"Fila {num_fila} (Correo): Formato inválido '{correo_activo}'.")
+                dominio_correo = "Correo Inválido"
+            else:
+                dominio_correo = partes[1]
+
+        # 4. Provincia y Consolidación de las 5 columnas de Distrito
+        provincia = limpiar_valor_celda(fila[col_provincia]) if col_provincia else "No especificado"
+        if provincia == "":
+            provincia = "No especificado"
+
+        distrito, aviso_dist = consolidar_distrito(fila, cols_distrito)
+        if aviso_dist:
+            errores_log.append(f"Fila {num_fila} (Distrito): {aviso_dist}")
+
+        # 5. Fundo / Lugar de origen
+        fundo = limpiar_valor_celda(fila[col_fundo]) if col_fundo else ""
+        if fundo == "":
+            errores_log.append(f"Fila {num_fila} (Fundo/Origen): Campo vacío.")
+            fundo = "No especificado"
+
+        # 6. Tipo de Muestra y conteo de ensayos
+        muestra_raw = limpiar_valor_celda(fila[col_muestra]) if col_muestra else ""
+        matrices = [m.strip() for m in muestra_raw.split(",") if m.strip()]
+        if not matrices:
+            errores_log.append(f"Fila {num_fila} (Tipo de Muestra): Solicitud sin muestra especificada.")
+
+        # 7. Estado de la Muestra
+        estado = limpiar_valor_celda(fila[col_estado]) if col_estado else ""
+        if estado == "":
+            errores_log.append(f"Fila {num_fila} (Estado de la Muestra): Sin estado asignado.")
+            estado = "Sin Estado"
+
+        registros_limpios.append({
+            "fila_sheets": num_fila,
+            "tipo_cliente": tipo_cliente,
+            "cliente": nombre_cliente or "Sin Identificar",
+            "tipo_documento": tipo_doc,
+            "documento": doc_valido or "",
+            "celular": celular_activo,
+            "dominio_correo": dominio_correo,
+            "provincia": provincia,
+            "distrito": distrito,
+            "fundo": fundo,
+            "muestra_raw": muestra_raw or "No especificado",
+            "cantidad_ensayos": len(matrices),
+            "estado": estado
+        })
+
+    return pd.DataFrame(registros_limpios)
 
 
 def procesar_datos():
@@ -234,40 +303,62 @@ def procesar_datos():
         "total_empresas": 0,
         "porcentaje_empresas": 0,
         "por_tipo": {},
+        "por_estado": {},
+        "por_provincia": {},
+        "por_distrito": {},
         "por_muestra": {},
         "dominios_correo": {},
-        "documentos": {"Con DNI": 0, "Con RUC": 0, "Documentos Inválidos": 0},
+        "documentos": {"Con DNI": 0, "Con RUC": 0, "Documento Inválido": 0, "Sin Documento": 0},
         "errores_detectados": errores_detectados,
         "columnas": []
     }
 
     try:
-        datos = obtener_datos()
+        try:
+            datos = obtener_datos()
+        except Exception as e:
+            raise ConnectionError(f"Error de conexión con Google Sheets: {type(e).__name__} - {e}")
 
-        if datos is None:
-            raise ValueError("La conexión no devolvió datos (None).")
-        if not isinstance(datos, list) or len(datos) < 2:
-            raise ValueError("La hoja no tiene suficientes filas (se requieren encabezados y al menos 1 registro).")
+        if not datos or not isinstance(datos, list) or len(datos) < 2:
+            raise ValueError("La hoja no contiene encabezados y registros suficientes.")
 
-        encabezados = [str(col).strip() for col in datos[0]]
-        # Filtra filas residuales: exige que tenga datos en las primeras columnas del formulario (A:F)
-        filas = [
-            f for f in datos[1:]
-            if len(f) > 2 and any(str(celda).strip() != "" for celda in f[:6])
-        ]
+        encabezados = desduplicar_encabezados(datos[0])
+        num_cols = len(encabezados)
+
+        filas = []
+        for idx, f in enumerate(datos[1:], start=2):
+            if not isinstance(f, (list, tuple)):
+                errores_detectados.append(f"Fila {idx}: formato inválido ({type(f).__name__}).")
+                continue
+            # Ignora filas vacías al final de la hoja
+            if len(f) <= 2 or not any(str(celda).strip() != "" for celda in f[:10]):
+                continue
+            # Normaliza longitud si Sheets omite celdas vacías a la derecha
+            fila_ajustada = list(f[:num_cols]) + [""] * max(0, num_cols - len(f))
+            filas.append(fila_ajustada)
 
         if not filas:
-            raise ValueError("Todas las filas recuperadas están vacías.")
+            raise ValueError("No hay filas con datos válidos en la hoja.")
 
-        df = pd.DataFrame(filas, columns=encabezados)
-        df = df.loc[:, df.columns != ""]
+        df_raw = pd.DataFrame(filas, columns=encabezados)
+        df_raw = df_raw.loc[:, df_raw.columns != ""]
 
-        total = contar_registros(df)
-        total_ensayos = contar_ensayos_totales(df, errores_detectados)
-        total_personas = contar_estado(df, "Tipo de Cliente", "Persona")
-        total_empresas = contar_estado(df, "Tipo de Cliente", "Empresa")
+        # Audita y construye el DataFrame limpio y normalizado
+        df_limpio = auditar_y_normalizar_filas(df_raw, errores_detectados)
 
+        total = int(len(df_limpio))
+        total_ensayos = int(df_limpio["cantidad_ensayos"].sum())
+        total_personas = int((df_limpio["tipo_cliente"] == "Persona").sum())
+        total_empresas = int((df_limpio["tipo_cliente"] == "Empresa").sum())
         porcentaje_empresas = round((total_empresas / total) * 100, 1) if total > 0 else 0
+
+        docs_counts = df_limpio["tipo_documento"].value_counts().to_dict()
+        documentos = {
+            "Con DNI": docs_counts.get("Con DNI", 0),
+            "Con RUC": docs_counts.get("Con RUC", 0),
+            "Documento Inválido": docs_counts.get("Documento Inválido", 0),
+            "Sin Documento": docs_counts.get("Sin Documento", 0),
+        }
 
         resumen = {
             "total_registros": total,
@@ -275,51 +366,62 @@ def procesar_datos():
             "total_personas": total_personas,
             "total_empresas": total_empresas,
             "porcentaje_empresas": porcentaje_empresas,
-            "por_tipo": agrupar_por_columna(df, "Tipo de Cliente", errores_log=errores_detectados),
-            "por_muestra": agrupar_por_columna(df, "Tipo de Muestra", errores_log=errores_detectados),
-            "dominios_correo": agrupar_por_dominio_correo(df, errores_log=errores_detectados),
-            "documentos": conteo_documentos(df, errores_log=errores_detectados),
+            "por_tipo": df_limpio["tipo_cliente"].value_counts().to_dict(),
+            "por_estado": df_limpio["estado"].value_counts().to_dict(),
+            "por_provincia": df_limpio["provincia"].value_counts().to_dict(),
+            "por_distrito": df_limpio["distrito"].value_counts().to_dict(),
+            "por_muestra": df_limpio["muestra_raw"].value_counts().to_dict(),
+            "dominios_correo": df_limpio["dominio_correo"].value_counts().head(5).to_dict(),
+            "documentos": documentos,
             "errores_detectados": errores_detectados,
-            "columnas": list(df.columns)
+            "columnas": list(df_raw.columns)
         }
 
-        return df, resumen
+        return df_limpio, resumen
 
-    except KeyError as e:
-        print(f"[Error de columna en procesar_datos]: {e}")
-        return None, resumen_vacio
-    except ValueError as e:
-        print(f"[Error crítico de datos en procesar_datos]: {e}")
-        return None, resumen_vacio
-    except TypeError as e:
-        print(f"[Error de tipo de dato en procesar_datos]: {e}")
-        return None, resumen_vacio
     except Exception as e:
-        print(f"[Error inesperado en procesar_datos]: {type(e).__name__} - {e}")
+        print(f"[Error en procesar_datos]: {type(e).__name__} - {e}")
+        errores_detectados.append(f"Error crítico: {e}")
         return None, resumen_vacio
 
 
 if __name__ == "__main__":
-    df, resumen = procesar_datos()
+    try:
+        df, resumen = procesar_datos()
 
-    print("==========================================")
-    print("      REPORTE DE ANÁLISIS DE DATOS        ")
-    print("==========================================")
-    print(f"📌 Total de Registros: {resumen['total_registros']}")
-    print(f"🧪 Total de Ensayos:   {resumen['total_ensayos']}")
-    print(f"👤 Total de Personas:  {resumen['total_personas']}")
-    print(f"🏢 Total de Empresas:  {resumen['total_empresas']}")
-    print(f"📈 % Corporativo:     {resumen['porcentaje_empresas']}%")
-    print("------------------------------------------")
-    print("📊 Distribución por Tipo de Cliente:")
-    for tipo, cantidad in resumen["por_tipo"].items():
-        print(f"   - {tipo}: {cantidad}")
-    print("------------------------------------------")
-    print("🆔 Documentos Ingresados:")
-    for doc, cantidad in resumen["documentos"].items():
-        print(f"   - {doc}: {cantidad}")
-    print("------------------------------------------")
-    print(f"⚠️  Alertas / Excepciones controladas: {len(resumen['errores_detectados'])}")
-    for err in resumen["errores_detectados"]:
-        print(f"   * {err}")
-    print("==========================================")
+        print("==================================================")
+        print("         REPORTE DE ANÁLISIS Y AUDITORÍA          ")
+        print("==================================================")
+        print(f"📌 Total de Registros: {resumen['total_registros']}")
+        print(f"🧪 Total de Ensayos:   {resumen['total_ensayos']}")
+        print(f"👤 Total de Personas:  {resumen['total_personas']}")
+        print(f"🏢 Total de Empresas:  {resumen['total_empresas']}")
+        print(f"📈 % Corporativo:     {resumen['porcentaje_empresas']}%")
+        print("--------------------------------------------------")
+        print("📊 Distribución por Tipo de Cliente:")
+        for k, v in resumen["por_tipo"].items():
+            print(f"   - {k}: {v}")
+        print("--------------------------------------------------")
+        print("📋 Estado de las Muestras:")
+        for k, v in resumen["por_estado"].items():
+            print(f"   - {k}: {v}")
+        print("--------------------------------------------------")
+        print("🗺️  Registros por Provincia:")
+        for k, v in resumen["por_provincia"].items():
+            print(f"   - {k}: {v}")
+        print("--------------------------------------------------")
+        print("📍 Registros por Distrito (Unificado):")
+        for k, v in resumen["por_distrito"].items():
+            print(f"   - {k}: {v}")
+        print("--------------------------------------------------")
+        print("🆔 Auditoría de Documentos:")
+        for k, v in resumen["documentos"].items():
+            print(f"   - {k}: {v}")
+        print("--------------------------------------------------")
+        errores = resumen["errores_detectados"]
+        print(f"⚠️  Alertas / Excepciones controladas ({len(errores)}):")
+        for err in errores:
+            print(f"   * {err}")
+        print("==================================================")
+    except Exception as e:
+        print(f"[Error Fatal al ejecutar reporte]: {type(e).__name__} - {e}")
