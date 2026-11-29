@@ -77,7 +77,6 @@ def normalizar_tipo_cliente(valor_raw):
         return "Empresa", None
     if texto == "":
         return "No especificado", "Tipo de Cliente vacío."
-    # Control específico para casos como 'presa'
     if texto in ("presa", "emp", "empre"):
         return "Empresa", f"Valor corrupto en Tipo de Cliente ('{valor_raw}'), inferido como 'Empresa'."
     raise ValueError(f"Tipo de Cliente desconocido: '{valor_raw}'")
@@ -109,7 +108,7 @@ def validar_celular_peru(valor_raw):
         raise ValueError(f"Celular contiene caracteres no numéricos: '{cel}'")
     if len(cel) != 9 or not cel.startswith("9"):
         raise ValueError(f"Celular peruano inválido (debe tener 9 dígitos e iniciar en 9): '{cel}'")
-    if len(set(cel[1:])) == 1:  # Detecta '900000000', '911111111', etc.
+    if len(set(cel[1:])) == 1:
         raise ValueError(f"Número de celular ficticio o de prueba detectado: '{cel}'")
     return cel
 
@@ -121,7 +120,6 @@ def validar_documento(valor_raw, longitud, tipo):
         return None
     if doc.endswith(".0"):
         doc = doc[:-2]
-    # Detecta anomalías como '20157036794.' antes de limpiar
     tiene_punto_final = doc.endswith(".")
     doc_limpio = doc.rstrip(".")
 
@@ -141,8 +139,10 @@ def validar_documento(valor_raw, longitud, tipo):
 def auditar_y_normalizar_filas(df, errores_log):
     """
     Revisa fila por fila las reglas de negocio del formulario (Persona vs Empresa),
-    unifica distritos, valida DNI/RUC, celulares, correos, muestras y estados.
+    unifica distritos, valida DNI/RUC, celulares, correos, muestras y estados,
+    y conserva los nombres de columna esperados por app.py y graficos.py.
     """
+    col_fecha = buscar_columna(df, ["marca temporal", "marca de tiempo", "timestamp", "fecha"])
     col_tipo = buscar_columna(df, ["tipo de cliente"])
     col_dni = buscar_columna(df, ["dni"])
     col_ruc = buscar_columna(df, ["ruc"])
@@ -161,11 +161,18 @@ def auditar_y_normalizar_filas(df, errores_log):
     col_fundo = buscar_columna(df, ["fundo", "origen"])
     col_muestra = buscar_columna(df, ["tipo de muestra"])
     col_estado = buscar_columna(df, ["estado de la muestra"])
+    col_obs = buscar_columna(df, ["observaciones", "motivo"])
+    col_notif = buscar_columna(df, ["notificación", "notificacion", "actualizado"])
 
     registros_limpios = []
 
     for idx, fila in df.iterrows():
-        num_fila = idx + 2  # Fila real en Google Sheets
+        num_fila = idx + 2
+
+        # 0. Marca temporal
+        marca_temporal = limpiar_valor_celda(fila[col_fecha]) if col_fecha else f"Registro-{num_fila}"
+        if not marca_temporal:
+            marca_temporal = f"Registro-{num_fila}"
 
         # 1. Tipo de Cliente
         tipo_cliente = "No especificado"
@@ -184,10 +191,15 @@ def auditar_y_normalizar_filas(df, errores_log):
         correo_activo = ""
         celular_activo = ""
         nombre_cliente = ""
+        nombres_raw = ""
+        apellidos_raw = ""
+        empresa_raw = ""
 
         if tipo_cliente == "Persona":
             nom = limpiar_valor_celda(fila[col_nombre_per]) if col_nombre_per else ""
             ape = limpiar_valor_celda(fila[col_ape_per]) if col_ape_per else ""
+            nombres_raw = nom
+            apellidos_raw = ape
             nombre_cliente = f"{nom} {ape}".strip()
             if not nom or not ape:
                 errores_log.append(f"Fila {num_fila} (Persona): Falta nombre o apellido completo.")
@@ -215,7 +227,10 @@ def auditar_y_normalizar_filas(df, errores_log):
             emp = limpiar_valor_celda(fila[col_empresa]) if col_empresa else ""
             contacto = limpiar_valor_celda(fila[col_contacto_emp]) if col_contacto_emp else ""
             ape_cont = limpiar_valor_celda(fila[col_ape_contacto]) if col_ape_contacto else ""
-            nombre_cliente = emp or razon or f"{contacto} {ape_cont}".strip()
+            nombres_raw = contacto
+            apellidos_raw = ape_cont
+            empresa_raw = emp or razon
+            nombre_cliente = empresa_raw or f"{contacto} {ape_cont}".strip()
 
             if not emp and not razon:
                 errores_log.append(f"Fila {num_fila} (Empresa): Falta Razón Social y Nombre de la Empresa.")
@@ -269,13 +284,17 @@ def auditar_y_normalizar_filas(df, errores_log):
         if not matrices:
             errores_log.append(f"Fila {num_fila} (Tipo de Muestra): Solicitud sin muestra especificada.")
 
-        # 7. Estado de la Muestra
+        # 7. Estado, Observaciones y Notificación
         estado = limpiar_valor_celda(fila[col_estado]) if col_estado else ""
         if estado == "":
             errores_log.append(f"Fila {num_fila} (Estado de la Muestra): Sin estado asignado.")
-            estado = "Sin Estado"
+            estado = "En Proceso"
+
+        obs = limpiar_valor_celda(fila[col_obs]) if col_obs else "Sin observaciones"
+        notif = limpiar_valor_celda(fila[col_notif]) if col_notif else "Pendiente"
 
         registros_limpios.append({
+            # Columnas internas de auditoría
             "fila_sheets": num_fila,
             "tipo_cliente": tipo_cliente,
             "cliente": nombre_cliente or "Sin Identificar",
@@ -288,7 +307,24 @@ def auditar_y_normalizar_filas(df, errores_log):
             "fundo": fundo,
             "muestra_raw": muestra_raw or "No especificado",
             "cantidad_ensayos": len(matrices),
-            "estado": estado
+            "estado": estado,
+            # Columnas compatibles con app.py y graficos.py
+            "Marca temporal": marca_temporal,
+            "Tipo de Cliente": tipo_cliente,
+            "Nombres Completos": nombres_raw or nombre_cliente,
+            "Apellidos Completos": apellidos_raw,
+            "Nombre de la Empresa": empresa_raw,
+            "DNI": doc_valido if tipo_cliente != "Empresa" else "",
+            "RUC": doc_valido if tipo_cliente == "Empresa" else "",
+            "Celular": celular_activo,
+            "Correo Electrónico": correo_activo,
+            "Provincia": provincia,
+            "Distrito": distrito,
+            "Fundo o lugar de origen": fundo,
+            "Tipo de Muestra": muestra_raw or "-",
+            "Estado de la Muestra": estado,
+            "Observaciones / Motivo": obs or "Sin observaciones",
+            "Última Notificación Enviada": notif or "Pendiente"
         })
 
     return pd.DataFrame(registros_limpios)
@@ -330,10 +366,8 @@ def procesar_datos():
             if not isinstance(f, (list, tuple)):
                 errores_detectados.append(f"Fila {idx}: formato inválido ({type(f).__name__}).")
                 continue
-            # Ignora filas vacías al final de la hoja
             if len(f) <= 2 or not any(str(celda).strip() != "" for celda in f[:10]):
                 continue
-            # Normaliza longitud si Sheets omite celdas vacías a la derecha
             fila_ajustada = list(f[:num_cols]) + [""] * max(0, num_cols - len(f))
             filas.append(fila_ajustada)
 
@@ -343,7 +377,6 @@ def procesar_datos():
         df_raw = pd.DataFrame(filas, columns=encabezados)
         df_raw = df_raw.loc[:, df_raw.columns != ""]
 
-        # Audita y construye el DataFrame limpio y normalizado
         df_limpio = auditar_y_normalizar_filas(df_raw, errores_detectados)
 
         total = int(len(df_limpio))
